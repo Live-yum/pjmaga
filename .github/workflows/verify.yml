@@ -67,8 +67,15 @@ jobs:
           cp docs/OFFLINE-START.md offline/START.md
           cp pm/static/examples/delivery.docx pm/static/examples/quote.xlsx offline/examples/
           (cd offline && sha256sum pjmaga-linux-amd64.tar.gz compose.yaml START.md examples/* > SHA256SUMS && sha256sum -c SHA256SUMS)
+          # Remove the synthetic test containers and original tag so the archive is the only source.
+          docker compose down
+          docker rm -f isolated
+          docker image rm pjmaga:local
           docker image load -i offline/pjmaga-linux-amd64.tar.gz
-          docker compose -f offline/compose.yaml config -q
+          docker compose -f offline/compose.yaml -p bundlecheck up -d --no-build --pull never --wait
+          curl --fail --silent http://127.0.0.1:8765/examples/quote.xlsx | cmp - offline/examples/quote.xlsx
+          docker compose -f offline/compose.yaml -p bundlecheck exec -T desk python - < tools/container_check.py
+          docker compose -f offline/compose.yaml -p bundlecheck down -v
       - name: Downloadable offline bundle (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
