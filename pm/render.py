@@ -9,8 +9,15 @@ def resolve(binding,fields,signature):
     return str(fields[binding]),False
 def wordparts(names):
     return sorted(n for n in names if n=="word/document.xml" or re.fullmatch(r"word/(?:header|footer)\d+\.xml",n))
-def process(source,ext,plan=None,fields=None,signature=None,destination=None):
+def process(source,ext,plan=None,fields=None,signature=None,destination=None,*,indexed_parts=None):
     scan=destination is None
+    # Only the service-provided, hash-verified upload catalogue may select parts.
+    # Old uploads without an index retain a complete scan; a newly added position selects its part.
+    selected=None if scan or indexed_parts is None else set(indexed_parts)
+    if selected is not None:
+        for k in (plan or {}):
+            if k.startswith("pos:"):selected.add(re.split(r"[#!]",k[4:],maxsplit=1)[0])
+    mark_parts=set()
     if not isinstance(plan or {},dict): raise Invalid("绑定须为对象")
     plan=plan or {};fields=fields or {}; marks={}; places=[]; sheets=[]; seen=set(); applied=set(); n_nodes=0
     def addlocation(key,label,part):
@@ -20,6 +27,7 @@ def process(source,ext,plan=None,fields=None,signature=None,destination=None):
         n_nodes+=1; kws=list(MARK.finditer(txt))
         if n_nodes>250000: raise Invalid("模板段落或单元格太多；请拆分模板")
         if len(kws)>128: raise Invalid("单个位置的标记太多")
+        if kws and scan:mark_parts.add(part)
         for m in kws:
             token=m[1].strip();marks[token]=marks.get(token,0)+1
             if len(marks)>300:raise Invalid("模板标记超过 300 种")
@@ -46,6 +54,7 @@ def process(source,ext,plan=None,fields=None,signature=None,destination=None):
             pkg=Package(z,ext)
             if ext=="docx":
                 for part in wordparts(pkg.names):
+                    if selected is not None and part not in selected:continue
                     root=readxml(z,part);changed=False
                     for i,p in enumerate(root.iter(q(W,"p")),1):
                         nodes=[n for n in textnodes(p,W) if next(n.iterancestors(q(W,"p")),None) is p]
@@ -58,15 +67,15 @@ def process(source,ext,plan=None,fields=None,signature=None,destination=None):
                         changed=apply(part,p,key,nodes,txt,part.split("/")[-1]+" ¶"+str(i),W,pkg,whole) or changed
                     if changed:pkg.edits[part]=root
             else:
-                shared=[]
-                if "xl/sharedStrings.xml" in pkg.names:
-                    shared=list(readxml(z,"xl/sharedStrings.xml").iter(q(S,"si")))
+                shared=None
                 for sname,part in sheet_parts(z):
                     if "/worksheets/" not in "/"+part:continue
                     sheets.append({"name":sname,"part":part})
+                    if selected is not None and part not in selected:continue
                     root=readxml(z,part);sd=root.find(q(S,"sheetData"))
                     if sd is None:continue
                     changed=False; present=set()
+                    wanted={k[len("pos:"+part+"!"):] for k in plan if k.startswith("pos:"+part+"!")}
                     for key in plan:
                         prefix="pos:"+part+"!"
                         if not key.startswith(prefix):continue
@@ -85,10 +94,12 @@ def process(source,ext,plan=None,fields=None,signature=None,destination=None):
                                 c.set("t","inlineStr");t=sub(sub(c,S,"is"),S,"t");t.text=v;t.set(q(XML,"space"),"preserve")
                         return apply(part,c,key,nodes,txt,sname+"!"+cell,S,pkg,whole)
                     for c in sd.iter(q(S,"c")):
-                        cell=c.get("r","");key=part+"!"+cell; present.add(cell)
+                        cell=c.get("r","");key=part+"!"+cell
+                        if cell in wanted:present.add(cell)
                         if c.find(q(S,"f")) is not None:continue
                         typ=c.get("t","");v=c.findtext(q(S,"v"),"");si=None
                         if typ=="s":
+                            if shared is None:shared=list(readxml(z,"xl/sharedStrings.xml").iter(q(S,"si")))
                             if not v.isdigit() or int(v)>=len(shared):raise Invalid("共享字符串索引无效")
                             si=shared[int(v)];nodes=textnodes(si,S)
                         elif typ=="inlineStr":nodes=textnodes(c,S)
@@ -119,4 +130,4 @@ def process(source,ext,plan=None,fields=None,signature=None,destination=None):
             if not scan and set(plan)!=applied:raise Invalid("绑定位置无效、已变化或位于公式单元格："+", ".join(sorted(set(plan)-applied)[:3]))
             if not scan:pkg.output(destination)
     except (zipfile.BadZipFile,KeyError,IndexError,RuntimeError) as e:raise Invalid("模板损坏或缺少必要部件") from e
-    return {"markers":marks,"positions":places,"sheets":sheets,"positions_truncated":n_nodes>len(places)}
+    return {"index_version":1,"marker_parts":sorted(mark_parts),"markers":marks,"positions":places,"sheets":sheets,"positions_truncated":n_nodes>len(places)}
