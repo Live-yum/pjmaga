@@ -75,6 +75,34 @@ class Service(unittest.TestCase):
                     bk=load_workbook(io.BytesIO(blank));self.assertEqual(len(bk.active._images),0);self.assertIn("____",bk.active["A3"].value);bk.close()
                 pmeta=self.get("files/"+exported["id"]+"/info");self.assertEqual(pmeta["project_version"],1)
                 self.assertEqual(pmeta["project_snapshot"]["amount"],"100.05")
+    def test_reuse_keeps_bindings_without_copying_customer_values(self):
+        old=self.project("原项目");new=self.project("新项目");source=self.upload(old,"template","shared.docx",self.doc)["id"]
+        sign=self.upload(old,"signature","原项目.png",self.png)["id"]
+        plan={"mark:项目":"name","mark:签字日":"@blank","mark:签名":"@signature"}
+        self.post(f"files/{source}/bind",{"revision":1,"plan":plan})
+        found=self.get("templates?exclude="+new+"&q=shared");self.assertEqual(found["rows"][0]["id"],source)
+        f=self.post(f"projects/{new}/reuse",{"template":source},201)["id"]
+        self.assertNotEqual(f,source);self.assertEqual(self.get(f"files/{f}/info")["plan"],plan)
+        self.assertFalse(self.get(f"projects/{new}/files?kind=signature")["rows"])
+        self.post(f"files/{f}/generate",{"revision":1,"version":1,"signature":sign,"consent":True},400)
+        out=self.post(f"files/{f}/generate",{"revision":1,"version":1},201)
+        d=Document(io.BytesIO(self.get(f"files/{out['id']}/download")))
+        self.assertEqual(d.paragraphs[0].text,"合同：新项目");self.assertEqual(len(d.inline_shapes),0)
+        self.post(f"files/{f}/bind",{"revision":1,"plan":{**plan,"mark:项目":"party_b"}})
+        self.assertEqual(self.get(f"files/{source}/info")["plan"],plan)
+    def test_shipped_example_templates(self):
+        pid=self.project()
+        for name,fmt in (("delivery.docx","docx"),("quote.xlsx","xlsx")):
+            with self.subTest(name=name):
+                raw=self.http("GET","/examples/"+name);fid=self.upload(pid,"template",name,raw)["id"]
+                meta=self.get("files/"+fid+"/info");basis={"项目名称":"name","订单号":"order_no","甲方":"party_a","乙方":"party_b","设备与服务清单":"items","金额":"amount","手写备注":"@blank","签收":"@signature"}
+                self.assertEqual(set(meta["catalog"]["markers"]),set(basis))
+                rev=self.post(f"files/{fid}/bind",{"revision":1,"plan":{"mark:"+k:v for k,v in basis.items()}})["revision"]
+                out=self.post(f"files/{fid}/generate",{"revision":rev,"version":1},201)
+                buf=io.BytesIO(self.get(f"files/{out['id']}/download"))
+                if fmt=="docx":self.assertIn("青禾交付",str([p.text for p in Document(buf).paragraphs]))
+                else:
+                    bk=load_workbook(buf);self.assertEqual((bk.active["B8"].value,bk.active["B9"].value),(100.05,"=B8"));bk.close()
     def test_limits_refs_and_snapshots(self):
         p=self.project();f=self.upload(p,"template","母版.docx",self.doc)["id"]
         self.post(f"files/{f}/generate",{"revision":1,"version":1},400)

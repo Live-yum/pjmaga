@@ -108,10 +108,20 @@ class Handler(BaseHTTPRequestHandler):
             if url.scheme or url.netloc or (origin and origin not in ("http://"+host,"https://"+host)):return self.json({"error":"请求来源不匹配"},403)
             if method=="POST" and self.headers.get("X-PJ-Local")!="1":return self.json({"error":"需要本地应用请求头"},403)
             p=url.path;q=parse_qs(url.query,keep_blank_values=True);arg=lambda k,d="":q.get(k,[d])[0];st=self.server.store
+            if method=="GET" and p in ("/examples/delivery.docx","/examples/quote.xlsx"):
+                sample=STATIC/"examples"/p.rsplit("/",1)[-1]
+                with sample.open("rb") as fh:
+                    self.headers_for(200,"application/octet-stream",sample.stat().st_size);self.send_header("Content-Disposition","attachment; filename="+sample.name);self.end_headers();shutil.copyfileobj(fh,self.wfile,CHUNK)
+                return
             if method=="GET" and p=="/api/health":return self.json({"ok":True})
             if method=="GET" and p in ("/","/app.js","/style.css"):
                 f=STATIC/({"/":"index.html","/app.js":"app.js","/style.css":"style.css"}[p]);b=f.read_bytes()
                 self.headers_for(200,(mimetypes.guess_type(str(f))[0] or "text/plain")+"; charset=utf-8",len(b));self.end_headers();self.wfile.write(b);return
+            if method=="GET" and p=="/api/templates":
+                query=txt(arg("q"),120);offset=max(0,int(arg("offset","0")))
+                with st.db() as db:
+                    rows=[dict(r) for r in db.execute("SELECT f.id,f.name,p.name AS project_name FROM files f JOIN projects p ON p.id=f.project WHERE f.kind='template' AND p.id!=? AND (instr(f.name,?)>0 OR instr(p.name,?)>0) ORDER BY f.created DESC,f.rowid DESC LIMIT 51 OFFSET ?",(arg("exclude"),query,query,offset))]
+                return self.json({"rows":rows[:50],"more":len(rows)>50})
             if method=="GET" and p=="/api/projects":
                 pattern=txt(arg("q"),120); offset=max(0,int(arg("offset","0")))
                 with st.db() as db:rows=[dict(r) for r in db.execute("SELECT id,name,updated FROM projects WHERE instr(name,?)>0 ORDER BY updated DESC,rowid DESC LIMIT 51 OFFSET ?",(pattern,offset))]
@@ -120,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
                 j=self.fetch_json();v=data_project(j);pid=uid();stamp=now()
                 with st.db() as db:db.execute("INSERT INTO projects(id,name,data,updated,version) VALUES (?,?,?,?,1)",(pid,v["name"],obj(v),stamp))
                 return self.json({"id":pid,"version":1},201)
-            m=re.fullmatch(r"/api/projects/([a-f0-9]{32})(?:/(files))?",p)
+            m=re.fullmatch(r"/api/projects/([a-f0-9]{32})(?:/(files|reuse))?",p)
             if m:
                 pid=m[1];sub=m[2]
                 with st.db() as db:proj=st.get(db,"projects",pid)
@@ -131,12 +141,13 @@ class Handler(BaseHTTPRequestHandler):
                         changed=db.execute("UPDATE projects SET name=?,data=?,updated=?,version=version+1 WHERE id=? AND version=?",(v["name"],obj(v),now(),pid,j.get("version"))).rowcount
                     if not changed:return self.json({"error":"其他窗口已修改，请重新打开后再保存"},409)
                     return self.json({"id":pid,"version":j["version"]+1})
-                if sub and method=="GET":
+                if sub=="reuse" and method=="POST":return self.reuse_template(pid,self.fetch_json())
+                if sub=="files" and method=="GET":
                     offset=max(0,int(arg("offset","0")));kind=arg("kind")
                     with st.db() as db:
                         rows=[dict(r) for r in db.execute("SELECT id,kind,name,category,bytes,sha,created FROM files WHERE project=? AND kind=? ORDER BY created DESC,rowid DESC LIMIT 51 OFFSET ?",(pid,kind,offset))]
                     return self.json({"rows":rows[:50],"more":len(rows)>50})
-                if sub and method=="POST":return self.upload(pid,arg("kind"),safe_name(arg("name")),txt(arg("category","未分类"),80))
+                if sub=="files" and method=="POST":return self.upload(pid,arg("kind"),safe_name(arg("name")),txt(arg("category","未分类"),80))
             m=re.fullmatch(r"/api/files/([a-f0-9]{32})/(info|download|bind|generate|remove)",p)
             if m:
                 fid,action=m.groups()
@@ -189,6 +200,25 @@ class Handler(BaseHTTPRequestHandler):
             if tmp:tmp.unlink(missing_ok=True)
             if final:final.unlink(missing_ok=True)
             if gate:SLOTS.release()
+    def reuse_template(self,pid,j):
+        st=self.server.store;tmp=None;final=None;source_id=j.get("template")
+        with st.db() as db:src=st.get(db,"files",source_id)
+        if src["kind"]!="template" or src["project"]==pid:raise Invalid("请选择其他项目的模板")
+        if not SLOTS.acquire(blocking=False):return self.json({"error":"已有模板正在处理，请稍后重试"},429)
+        try:
+            with (st.files/source_id).open("rb") as origin,st.temp() as t:
+                tmp=Path(t.name);h=hashlib.sha256();stream(origin,t,src["bytes"],h)
+                if origin.read(1) or h.hexdigest()!=src["sha"]:raise Invalid("来源模板与归档摘要不符")
+            meta=json.loads(src["meta"]);meta["revision"]=1
+            # Only template metadata is copied: no source project data, signatures or generated files.
+            meta={"ext":meta["ext"],"catalog":meta["catalog"],"plan":meta["plan"],"revision":1}
+            fid=uid();final=st.files/fid;tmp.replace(final)
+            with st.db() as db:st.record(db,fid,pid,"template",src["name"],"复用模板",src["bytes"],src["sha"],meta)
+            final=None;return self.json({"id":fid,"name":src["name"]},201)
+        finally:
+            if tmp:tmp.unlink(missing_ok=True)
+            if final:final.unlink(missing_ok=True)
+            SLOTS.release()
     def generate(self,f,j):
         if not SLOTS.acquire(blocking=False):return self.json({"error":"已有文件正在生成，请稍后重试"},429)
         st=self.server.store;tmp=None;final=None
