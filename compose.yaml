@@ -1,0 +1,18 @@
+services:
+  desk:
+    image: pjmaga:local
+    pull_policy: never
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - pjmaga-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+volumes:
+  pjmaga-data:
