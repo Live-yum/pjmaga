@@ -8,7 +8,7 @@ function tell(msg,err=false){notice.className=err?"error":"";notice.textContent=
 function b(text,fn,cls=""){let x=el("button",cls,text);x.type="button";x.onclick=async()=>{x.disabled=true;try{await fn()}catch(e){tell(e.message,true)}finally{x.disabled=false}};return x}
 function inp(v="",ph=""){let i=el("input");i.value=v;i.placeholder=ph;return i}
 function sel(opts,value){let s=el("select");for(let [v,t] of opts){let o=el("option","",t);o.value=v;s.add(o)}if(value!==undefined)s.value=value;return s}
-function lab(s,i){let l=el("label","",s);l.append(i);return l}
+function lab(s,i){i.setAttribute("aria-label",s);let l=el("label","",s);l.append(i);return l}
 function block(t,subtitle){let p=el("section","panel");p.append(el("h2","",t));if(subtitle)p.append(el("p","muted",subtitle));return p}
 function act(...nodes){let r=el("div","actions");r.append(...nodes);return r}
 function download(f){let a=el("a","btn","下载");a.href="/api/files/"+f.id+"/download";a.download=f.name;return a}
