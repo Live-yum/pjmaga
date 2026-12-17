@@ -1,5 +1,9 @@
 name: Verify offline desk
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -18,7 +22,9 @@ jobs:
       - run: "python -m pip install --only-binary=:all: -r requirements-test.txt"
       - run: python -m unittest discover -s tests -v
       - if: runner.os == 'Linux'
-        run: python tools/benchmark.py
+        run: |
+          python tools/benchmark.py
+          python tools/benchmark_workbook.py
   browser:
     name: Chromium / native downloads
     runs-on: ubuntu-latest

@@ -203,7 +203,11 @@ class Handler(BaseHTTPRequestHandler):
                     if s["project"]!=f["project"] or s["kind"]!="signature":raise Invalid("请选择本项目提供的签名")
                     png=normalize_png(st.files/sig)
             with st.temp() as t:tmp=Path(t.name)
-            process(st.files/f["id"],meta["ext"],meta["plan"],fielddata(snapshot),png,tmp)
+            catalog=meta["catalog"]; parts=catalog.get("marker_parts") if catalog.get("index_version")==1 else None
+            if parts is not None:
+                with (st.files/f["id"]).open("rb") as fh:
+                    if hashlib.file_digest(fh,"sha256").hexdigest()!=f["sha"]:raise Invalid("模板文件与归档摘要不符，请从备份恢复或重新上传")
+            process(st.files/f["id"],meta["ext"],meta["plan"],fielddata(snapshot),png,tmp,indexed_parts=parts)
             with tmp.open("rb") as fh:digest=hashlib.file_digest(fh,"sha256").hexdigest()
             fid=uid();size=tmp.stat().st_size;name=safe_name(snapshot["name"][:70].replace("/","-")+"-"+Path(f["name"]).stem[:65]+"-"+fid[:8]+"."+meta["ext"])
             final=st.files/fid;tmp.replace(final)

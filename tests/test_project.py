@@ -90,6 +90,27 @@ class Service(unittest.TestCase):
     def test_limited_files_and_bounded_copy(self):
         p=self.project();data=b"x"*(3*1024*1024+79);f=self.upload(p,"material","large.bin",data)["id"]
         self.assertEqual(self.get(f"files/{f}/download"),data);self.assertEqual(self.get(f"projects/{p}/files?kind=material")["rows"][0]["bytes"],len(data))
+    def test_indexed_and_legacy_outputs_match(self):
+        b=Workbook();b.active.title="封面";b.active["C2"]="{{工程}}"
+        s2=b.create_sheet("没有标记但有绑定");s2["A1"]="不受影响";s2.merge_cells("D5:F5")
+        s3=b.create_sheet("原样附件");s3["E2"]="=1+2"
+        raw=blob(b.save);file=io.BytesIO(raw);cat=process(file,"xlsx");self.assertEqual(cat["marker_parts"],["xl/worksheets/sheet1.xml"])
+        plan={"mark:工程":"name","pos:xl/worksheets/sheet2.xml!B10":"@blank"}
+        def render(ix,bindings=plan):
+            out=io.BytesIO();process(io.BytesIO(raw),"xlsx",bindings,{"name":"A"},None,out,indexed_parts=ix)
+            return out
+        def digest(stream):
+            with zipfile.ZipFile(stream) as z:return {n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}
+        full=render(None);indexed=render(cat["marker_parts"]);self.assertEqual(digest(full),digest(indexed))
+        bk=load_workbook(indexed);self.assertEqual(bk.worksheets[1]["B10"].value,"____________");self.assertEqual(bk.worksheets[2]["E2"].value,"=1+2");bk.close()
+        for extra in ("pos:xl/worksheets/sheet2.xml!E5","pos:xl/worksheets/sheet3.xml!E2","pos:xl/worksheets/does-not-exist.xml!B2"):
+            with self.assertRaises(Invalid):render(cat["marker_parts"],{**plan,extra:"name"})
+    def test_external_template_change_rejected_not_silently_stale(self):
+        p=self.project();f=self.upload(p,"template","t.docx",self.doc)["id"];plan={"mark:项目":"name","mark:签字日":"@blank","mark:签名":"@signature"}
+        rev=self.post(f"files/{f}/bind",{"plan":plan,"revision":1})["revision"]
+        with (self.s.store.files/f).open("ab") as h:h.write(b"changed")
+        msg=self.post(f"files/{f}/generate",{"revision":rev,"version":1},400)
+        self.assertIn("摘要",msg["error"]);self.assertFalse(self.get(f"projects/{p}/files?kind=export")["rows"])
     def test_shared_string_only_changes_bound_cell(self):
         base=io.BytesIO();b=Workbook();b.active["A1"]="placeholder";b.active["B1"]="placeholder";b.save(base)
         import lxml.etree as ET
