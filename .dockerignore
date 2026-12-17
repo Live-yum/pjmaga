@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!pm
+!pm/**
+**/__pycache__
+**/*.pyc
