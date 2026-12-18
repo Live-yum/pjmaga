@@ -10,17 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import expect, sync_playwright
 from pm.server import Server, Store
 from test_project import fixtures
+from ant_controls import pick,pick_bind,put_file,assert_csp,csp_listener
 
 
 def check_layout(page, name, widths=(320, 390, 768, 1366)):
     for width in widths:
         page.set_viewport_size({"width": width, "height": 850})
+        page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
         sizes = page.evaluate("""
         () => ({
             content: document.documentElement.scrollWidth,
             available: document.documentElement.clientWidth,
-            controls: [...document.querySelectorAll('button, a.btn, input:not([type=checkbox]), select')]
-                .filter(e => e.getClientRects().length)
+            controls: [...document.querySelectorAll('button, a.ant-btn, .ant-input, .ant-input-affix-wrapper, .ant-select-selector')]
+                .filter(e => e.getClientRects().length && !e.closest('.ant-select-selection-search, .ant-upload, .ant-modal-root, .ant-select-dropdown') && !(e.matches('.ant-input') && e.parentElement.closest('.ant-input-affix-wrapper')))
                 .map(e => [e.getBoundingClientRect().width, e.getBoundingClientRect().height, e.textContent.trim()])
         })
         """)
@@ -46,13 +48,13 @@ def run(browser, server):
     def heading(title):
         return page.get_by_role("heading", name=title, exact=True)
     def separate(name, control):
-        page.get_by_label("选择本地文件").set_input_files(control)
+        put_file(page,control)
         btn("上传并保存").tap()
-        expect(page.get_by_text(name, exact=True)).to_be_visible()
+        expect(page.get_by_test_id("file-row").filter(has_text=name)).to_be_visible()
     def width320():
         page.set_viewport_size({"width": 320, "height": 850})
 
-    page.goto(origin)
+    csp_listener(page);page.goto(origin)
     page.keyboard.press("Tab")
     expect(page.get_by_role("link", name="跳到主要内容")).to_be_focused()
     page.keyboard.press("Enter")
@@ -65,9 +67,10 @@ def run(browser, server):
     name = page.get_by_label("项目名称 *",exact=True)
     expect(name).to_have_attribute("aria-invalid","true")
     expect(name).to_be_focused()
-    expect(page.locator("#error-name")).to_have_text("请填写项目名称")
+    expect(page.locator(".ant-form-item-explain-error").filter(has_text="请填写项目名称")).to_be_visible()
     title = "示例园区材料归档与验收｜" + "DEMO" * 18
     name.fill(title)
+    name.press("Tab")
     expect(name).not_to_have_attribute("aria-invalid","true")
     page.get_by_label("甲方",exact=True).fill("离线演示甲方")
     btn("＋ 添加明细").tap()
@@ -135,24 +138,24 @@ def run(browser, server):
     separate("报价表.xlsx",{"name":"报价表.xlsx","mimeType":"application/octet-stream","buffer":book})
     check_layout(page,"templates");width320()
     btn("绑定与生成").tap();expect(heading("字段绑定")).to_be_visible()
-    for k,v in [("项目","name"),("金额","amount"),("签名","@signature"),("签字日","@blank")]:
-        page.get_by_role("combobox",name="{{"+k+"}} × 1 对应字段",exact=True).select_option(v)
+    for k,v in [("项目","项目名称"),("金额","金额"),("签名","签名图片（可选）"),("签字日","留给手写（下划线）")]:
+        pick_bind(page,k,v)
     page.get_by_label("目标单元格").fill("H18")
     btn("绑定单元格").tap()
     target = page.get_by_role("combobox",name="报价!H18 对应字段",exact=True)
     expect(target).to_be_focused()
-    target.select_option("party_a")
+    pick(page,target,"甲方")
     consent = page.get_by_label("我有权在这份文件中使用所选签名")
     expect(consent).to_be_disabled()
-    page.get_by_label("本次签名",exact=True).select_option(label="演示签名.png")
+    pick(page,page.get_by_role("combobox",name="本次签名",exact=True),"演示签名.png")
     expect(consent).to_be_enabled()
     btn("生成并归档").tap()
     expect(consent).to_be_focused()
-    expect(page.get_by_role("status").filter(has_text="请先确认本次签名授权")).to_be_visible()
+    expect(page.locator(".feedback").filter(has_text="请先确认本次签名授权")).to_be_visible()
     consent.check()
     check_layout(page,"binding");width320()
     btn("生成并归档").tap()
-    expect(page.get_by_text("已归档：",exact=False)).to_be_visible()
+    expect(page.get_by_text("已归档",exact=True)).to_be_visible()
     with page.expect_download() as req:
         page.get_by_role("link",name="下载",exact=True).tap()
     from openpyxl import load_workbook
@@ -169,6 +172,7 @@ def run(browser, server):
     btn("快照详情").tap();expect(btn("快照详情")).to_have_attribute("aria-expanded","false")
     expect(heading("文件快照")).not_to_be_visible()
     btn("基础信息").tap();expect(edit).to_have_value("离线演示甲方")
+    assert_csp(page)
     assert not external and not errors,(external,errors)
     page.close()
 

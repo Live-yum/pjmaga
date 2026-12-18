@@ -4,3 +4,6 @@ __pycache__/
 data/
 .tmp/
 .env
+
+frontend/node_modules/
+pm/static/dist/

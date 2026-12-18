@@ -1,5 +1,5 @@
 """Local-only project ledger. No remote requests, CDNs, telemetry, or Office automation."""
-import argparse, contextlib, datetime, hashlib, json, mimetypes, os, re, shutil, sqlite3, tempfile, threading, uuid
+import argparse, contextlib, datetime, hashlib, json, os, re, shutil, sqlite3, tempfile, threading, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -8,6 +8,8 @@ from .render import BASIC, Invalid, normalize_png, process
 MIB=1024**2
 CHUNK=128*1024
 STATIC=Path(__file__).with_name("static")
+FRONTEND=STATIC/"dist"
+ASSET_NAME=re.compile(r"[A-Za-z0-9_-]+\.(?:js|css)\Z")
 SLOTS=threading.BoundedSemaphore(1)
 MAX_ARCHIVE=96*MIB
 def now():return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -80,10 +82,13 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version="HTTP/1.0"
     server_version="ProjectDesk"
     def log_message(self,fmt,*args): pass # no project data/filenames or signatures in access logs
-    def headers_for(self,code,ct,n):
+    def headers_for(self,code,ct,n,*,ui=False,cache="no-store"):
         self.send_response(code);self.send_header("Content-Type",ct);self.send_header("Content-Length",str(n))
-        self.send_header("X-Content-Type-Options","nosniff");self.send_header("Cache-Control","no-store")
-        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'")
+        self.send_header("X-Content-Type-Options","nosniff");self.send_header("Cache-Control",cache)
+        # Ant Design Vue 4 registers component styles at runtime. Allow inline
+        # CSS on the app document only; JavaScript still must be same-origin files.
+        style_policy="'self' 'unsafe-inline'" if ui else "'self'"
+        self.send_header("Content-Security-Policy",f"default-src 'self'; script-src 'self'; style-src {style_policy}; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'")
         self.send_header("Referrer-Policy","no-referrer")
     def json(self,d,code=200):
         b=obj(d).encode();self.headers_for(code,"application/json; charset=utf-8",len(b));self.end_headers();self.wfile.write(b)
@@ -114,9 +119,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.headers_for(200,"application/octet-stream",sample.stat().st_size);self.send_header("Content-Disposition","attachment; filename="+sample.name);self.end_headers();shutil.copyfileobj(fh,self.wfile,CHUNK)
                 return
             if method=="GET" and p=="/api/health":return self.json({"ok":True})
-            if method=="GET" and p in ("/","/app.js","/style.css"):
-                f=STATIC/({"/":"index.html","/app.js":"app.js","/style.css":"style.css"}[p]);b=f.read_bytes()
-                self.headers_for(200,(mimetypes.guess_type(str(f))[0] or "text/plain")+"; charset=utf-8",len(b));self.end_headers();self.wfile.write(b);return
+            if method=="GET" and p=="/":
+                index=FRONTEND/"index.html"
+                if not index.is_file():
+                    msg="册间前端尚未构建。请在仓库根目录执行 npm --prefix frontend ci --ignore-scripts 和 npm --prefix frontend run build，或使用已构建的 Docker 离线包。".encode()
+                    self.headers_for(503,"text/plain; charset=utf-8",len(msg));self.end_headers();self.wfile.write(msg);return
+                page=index.read_bytes()
+                self.headers_for(200,"text/html; charset=utf-8",len(page),ui=True);self.end_headers();self.wfile.write(page);return
+            if method=="GET" and p.startswith("/assets/"):
+                name=p.removeprefix("/assets/")
+                if ASSET_NAME.fullmatch(name):return self.serve_asset(name)
             if method=="GET" and p=="/api/templates":
                 query=txt(arg("q"),120);offset=max(0,int(arg("offset","0")))
                 with st.db() as db:
@@ -177,6 +189,25 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,UnicodeError,TypeError,OverflowError) as e:self.json({"error":str(e)[:240]},400)
         except (OSError,sqlite3.Error) as e:self.json({"error":"本地存储读写失败，请检查磁盘空间及权限"},500)
         except Exception:self.json({"error":"无法处理文件，请检查是否为受支持的标准 Office 模板"},500)
+    def serve_asset(self,name):
+        asset=FRONTEND/"assets"/name
+        use_gzip=False
+        for encoding in self.headers.get("Accept-Encoding","").lower().split(","):
+            tag,*params=encoding.strip().split(";")
+            if tag!="gzip":continue
+            try:
+                quality=next((float(v.strip()[2:]) for v in params if v.strip().startswith("q=")),1)
+            except ValueError:
+                quality=0
+            use_gzip=quality>0
+        zipped=asset.with_name(asset.name+".gz")
+        compression=use_gzip and zipped.is_file()
+        with (zipped if compression else asset).open("rb") as f:
+            content_type="text/css" if name.endswith(".css") else "text/javascript"
+            self.headers_for(200,content_type+"; charset=utf-8",os.fstat(f.fileno()).st_size,cache="public,max-age=31536000,immutable")
+            self.send_header("Vary","Accept-Encoding")
+            if compression:self.send_header("Content-Encoding","gzip")
+            self.end_headers();shutil.copyfileobj(f,self.wfile,CHUNK)
     def upload(self,pid,kind,name,category):
         if kind not in ("template","signature","material"):raise Invalid("文件类型无效")
         limit={"template":24*MIB,"signature":2*MIB,"material":MAX_ARCHIVE}[kind];n=self.length(limit)

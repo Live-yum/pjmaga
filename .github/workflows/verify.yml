@@ -18,6 +18,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci --ignore-scripts --no-fund
+      - run: npm --prefix frontend run build
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -32,6 +39,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci --ignore-scripts --no-fund
+      - run: npm --prefix frontend run build
+      - run: npm --prefix frontend audit --audit-level=moderate
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -39,6 +54,7 @@ jobs:
       - run: |
           python tests/browser_flow.py
           python tests/browser_layout.py
+          python tools/measure_frontend.py
         env:
           PJ_CHROMIUM: /usr/bin/google-chrome
   container:
@@ -51,6 +67,7 @@ jobs:
         run: |
           docker volume create desk-test
           docker run -d --name isolated --network none --read-only --cap-drop ALL --security-opt no-new-privileges -v desk-test:/data pjmaga:local
+          docker exec -i isolated python -c "import shutil; assert shutil.which('node') is None and shutil.which('npm') is None"
           docker exec -i isolated python - < tools/container_check.py
           docker restart isolated
           docker exec -i isolated python - check < tools/container_check.py
