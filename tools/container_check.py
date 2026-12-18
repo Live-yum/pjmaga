@@ -1,5 +1,5 @@
 """CI runs this inside a network-isolated container twice, straddling a restart."""
-import io,json,sys,time,urllib.request,zipfile
+import gzip,io,json,re,sys,time,urllib.request,zipfile
 base="http://127.0.0.1:8765"
 def req(path,data=None):
     ctype="application/octet-stream"
@@ -11,6 +11,16 @@ for _ in range(45):
         if call("/api/health")["ok"]:break
     except OSError:time.sleep(.25)
 else:raise RuntimeError("No local health response")
+html=req("/").decode()
+assets=re.findall(r'(?:src|href)="(/assets/[A-Za-z0-9_-]+\.(?:js|css))"',html)
+assert assets and any(asset.endswith(".js") for asset in assets)
+for asset in assets:
+    b1=req(asset)
+    r=urllib.request.Request(base+asset,headers={"Accept-Encoding":"gzip"})
+    with urllib.request.urlopen(r,timeout=3) as air:
+        assert air.headers["Content-Encoding"] == "gzip"
+        assert gzip.decompress(air.read()) == b1
+print("OK local built Ant Design Vue assets without internet")
 if "check" in sys.argv:
     p=call("/api/projects")["rows"][0]["id"];row=call("/api/projects/"+p+"/files?kind=export")["rows"][0]
     with zipfile.ZipFile(io.BytesIO(req("/api/files/"+row["id"]+"/download"))) as z:

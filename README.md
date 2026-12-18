@@ -1,10 +1,10 @@
 # 册间 · 离线项目台账（pjmaga）
 
-在本机浏览器维护项目基础信息、甲乙方、设备/服务、材料和签名。将自己的 Word / Excel 模板绑定一次，生成独立的交付文件；更新台账不改写旧文件。中文界面，不需要 Office、数据库服务器、外部 API、账号或 CDN。
+在本机浏览器维护项目基础信息、甲乙方、设备/服务、材料和签名。将自己的 Word / Excel 模板绑定一次，生成独立的交付文件；更新台账不改写旧文件。中文界面，不需要 Office、数据库服务器、外部 API、账号或 CDN。前端使用 Vue 3 和 Ant Design Vue 原生组件。
 
 ## 启动
 
-需要 Docker Engine + Compose v2，或 Windows/macOS 上的 Docker Desktop。首次构建需要联网拉基础镜像和两个固定版本的 Python 依赖；**运行不需要联网**。
+需要 Docker Engine + Compose v2，或 Windows/macOS 上的 Docker Desktop。首次构建需要联网拉取基础镜像、固定的 Python 依赖及 npm 锁定的构建依赖。**运行不需要联网，最终镜像只有 Python 和编译好的静态文件，没有 Node 或 npm。**
 
 ```sh
 docker compose build
@@ -17,12 +17,16 @@ docker compose up -d --no-build
 
 **自行制作离线镜像：** 在能联网、与目标 CPU 架构相同的机器按上面构建，再执行 `docker image save -o pjmaga-image.tar pjmaga:local`。将镜像 tar 与本仓库的 `compose.yaml` 拷到离线机器，用 `docker image load -i pjmaga-image.tar` 和 `docker compose up -d --no-build --pull never` 启动。目标机器须预先装好 Docker。不同 CPU 架构分别构建；未发布预构建多架构镜像。
 
-**不使用 Docker：** 安装 Python 3.12，在虚拟环境里运行：
+**不使用 Docker：** 使用 Node.js 24.24.0 和 Python 3.12。从源码构建时，在仓库根目录执行：
 
 ```sh
+npm --prefix frontend ci --ignore-scripts --no-fund
+npm --prefix frontend run build
 python -m pip install -r requirements.txt
 python -m pm.server
 ```
+
+`npm` 只在构建前端时使用。已有 `pm/static/dist/` 时，可直接断网运行 Python。升级时保留原数据目录或 Compose 命名卷，不用迁移。
 
 默认仅监听 127.0.0.1:8765，写入当前目录的 `data/`。使用 `--data 路径` 指定存储位置。安装依赖需要联网或预先准备对应平台的 wheels。运行不依赖互联网。
 
@@ -47,6 +51,8 @@ python -m pm.server
 ## 测试与选型
 
 ```sh
+npm --prefix frontend ci --ignore-scripts --no-fund
+npm --prefix frontend run build
 python -m pip install -r requirements-test.txt
 python -m unittest discover -s tests -v
 python tools/benchmark.py
@@ -54,6 +60,8 @@ python tools/benchmark.py
 python -m pip install playwright==1.62.0
 python -m playwright install chromium
 python tests/browser_flow.py
+python tests/browser_layout.py
+python tools/measure_frontend.py
 ```
 
-[查看 GitHub Actions](../../actions) · [选型和性能说明](docs/architecture.md)。所有示例和测试采用合成材料。仓库不包含实际项目文件、客户资料或签名。
+[查看 GitHub Actions](../../actions) · [选型和性能说明](docs/architecture.md) · [前端设计与构建](docs/interface.md)。所有示例和测试采用合成材料。仓库不包含实际项目文件、客户资料或签名。
